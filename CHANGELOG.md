@@ -4,6 +4,12 @@ All notable changes to FFL Funnels Addons are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Tax holidays:** exclude individual products or variations from a holiday, including rules covering entire categories or all products. Excluding a parent covers all its variations.
+
+### Fixed
+- **Tax holidays:** a holiday ending at 23:59 now includes the final 59 seconds of the day. The editor shows status using the store's timezone rather than the browser's.
+
 ## [1.58.0] - 2026-11-11
 
 ### Fixed

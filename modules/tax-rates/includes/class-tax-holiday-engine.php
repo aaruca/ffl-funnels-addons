@@ -92,6 +92,7 @@ class Tax_Holiday_Engine
                 'states'       => self::sanitize_states($raw_rule['states'] ?? []),
                 'scope'        => $scope,
                 'product_ids'  => self::sanitize_ids($raw_rule['product_ids'] ?? [], 1000),
+                'excluded_product_ids' => self::sanitize_ids($raw_rule['excluded_product_ids'] ?? [], 1000),
                 'category_ids' => self::sanitize_ids($raw_rule['category_ids'] ?? [], 1000),
                 'tag_ids'      => self::sanitize_ids($raw_rule['tag_ids'] ?? [], 1000),
                 'price_limit'  => $price_limit,
@@ -132,7 +133,8 @@ class Tax_Holiday_Engine
         if ($now < $start) {
             return 'scheduled';
         }
-        if ($now > $end) {
+        // The editor stores minutes, not seconds. Include the entire chosen end minute.
+        if ($now >= $end + MINUTE_IN_SECONDS) {
             return 'expired';
         }
         return 'active';
@@ -179,6 +181,13 @@ class Tax_Holiday_Engine
                 continue;
             }
             if ($rule['price_limit'] !== '' && $price > (float) $rule['price_limit']) {
+                continue;
+            }
+
+            // Exclusions override every inclusion in this rule only. A parent
+            // exclusion covers all its variations, not the other way around.
+            if (in_array($product_id, $rule['excluded_product_ids'], true)
+                || ($parent_id > 0 && in_array($parent_id, $rule['excluded_product_ids'], true))) {
                 continue;
             }
 

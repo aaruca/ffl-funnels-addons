@@ -74,12 +74,13 @@ With a key saved, an **API Usage** card shows the calls of the last 30 days and 
 | **Enable tax holidays** | Master switch for the rules below. | Off |
 | **Add tax holiday** / **Duplicate** / **Remove** | Up to 100 rules. Each rule shows its status: *Active now*, *Scheduled*, *Expired*, *Disabled* or *Needs dates or products*. | No rules |
 | **Enabled** | Turns one rule on or off. | On for a new rule |
-| **Starts** / **Ends** | Date and time window, in the WordPress site timezone. | New rule: in 1 hour / in 24 hours |
+| **Starts** / **Ends** | Date and time window in the WordPress site timezone. The entire end minute is included. | New rule: in 1 hour / in 24 hours |
 | **Destination states** | Only these destination states. Empty means every state. | All states |
 | **Product scope** | *Selected products, categories, or tags*, or *All products*. | Selected |
 | **Maximum item price** | Optional. A product whose current unit price is above it is not exempt. | No limit |
 | **Shipping tax** | *Keep shipping taxable*, *Exempt all shipping*, or *Exempt shipping proportionally*. | Keep shipping taxable |
 | **Products**, **Categories**, **Tags** | What the rule covers. Categories include all child categories; variations follow their parent product. | Empty |
+| **Excluded products** | Products or individual variations to skip, even for *All products*. Excluding a parent also excludes its variations. | Empty |
 
 With holidays enabled, an enabled rule without valid dates or products blocks saving.
 
@@ -177,7 +178,8 @@ With **Limit resolver to selected states** on:
 
 ### Tax holidays
 
-- A rule is active between **Starts** and **Ends** (site timezone).
+- A rule ending at 23:59 stays active through 23:59:59 in the site timezone and expires at midnight.
+- Exclusions take precedence over every selection in the same rule. They do not override a separate holiday or exemption. If two holidays cover a product, exclude it from both to keep it out of both.
 - The destination state follows **Calculate tax based on**; local pickup and the shop base address use the store's state.
 - Matching product lines are non-taxable; other lines are taxed normally.
 - Shipping:

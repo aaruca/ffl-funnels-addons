@@ -50,7 +50,7 @@ class Tax_Rates_Admin
             'ffla-tax-rates-admin',
             $base_url . 'js/tax-rates-admin.js',
             $script_dependencies,
-            FFLA_VERSION,
+            FFLA_VERSION . '.' . filemtime(__DIR__ . '/js/tax-rates-admin.js'),
             true
         );
 
@@ -59,6 +59,7 @@ class Tax_Rates_Admin
         wp_localize_script('ffla-tax-rates-admin', 'FflaTaxResolver', [
             'ajaxUrl'   => admin_url('admin-ajax.php'),
             'nonce'     => wp_create_nonce('ffla_tax_resolver_nonce'),
+            'storeOffsetSeconds' => wp_date('Z'),
             'i18n'      => [
                 'enterStateCode'       => __('Please enter a state code.', 'ffl-funnels-addons'),
                 'lookingUp'            => __('Looking up…', 'ffl-funnels-addons'),
@@ -141,6 +142,11 @@ class Tax_Rates_Admin
         }
 
         check_admin_referer('ffla_tax_resolver_save', 'ffla_tax_nonce');
+
+        // A truncated settings POST must never silently drop product exclusions.
+        if (empty($_POST['ffla_tax_settings_complete'])) {
+            wp_die(esc_html__('Incomplete tax settings. Reload and try again. If this persists, check the PHP max_input_vars limit.', 'ffl-funnels-addons'));
+        }
 
         $previous_settings = wp_parse_args(get_option(self::SETTINGS_KEY, []), [
             'enabled_states' => [],
@@ -233,6 +239,11 @@ class Tax_Rates_Admin
             $posted_holidays = !empty($_POST['tax_holiday_rules']) && is_array($_POST['tax_holiday_rules'])
                 ? wp_unslash($_POST['tax_holiday_rules'])
                 : [];
+            foreach ($posted_holidays as $holiday) {
+                if (is_array($holiday) && count((array) ($holiday['excluded_product_ids'] ?? [])) > 1000) {
+                    wp_die(esc_html__('A tax holiday can exclude up to 1,000 products or variations.', 'ffl-funnels-addons'));
+                }
+            }
             $tax_holiday_rules = Tax_Holiday_Engine::sanitize_rules($posted_holidays);
         }
 
@@ -784,7 +795,7 @@ class Tax_Rates_Admin
 
         echo '<div class="ffla-tax-holiday-notice">';
         echo '<strong>' . esc_html__('Checkout-safe behavior', 'ffl-funnels-addons') . '</strong>';
-        echo '<span>' . esc_html__('Only matching product lines become non-taxable. Other lines still use the normal API → Google Sheet fallback. Times use the WordPress site timezone.', 'ffl-funnels-addons') . '</span>';
+        echo '<span>' . esc_html__('Only matching product lines become non-taxable. Other lines still use the normal API → Google Sheet fallback. Times use the WordPress site timezone and include the entire end minute.', 'ffl-funnels-addons') . '</span>';
         echo '</div>';
 
         echo '<div class="ffla-tax-holiday-rules" id="ffla-tax-holiday-rules">';
@@ -873,20 +884,34 @@ class Tax_Rates_Admin
         echo '</div>';
 
         echo '<div class="ffla-tax-holiday-rule__scope-fields">';
-        echo '<div class="wb-field"><label><strong>' . esc_html__('Products', 'ffl-funnels-addons') . '</strong></label>';
-        echo '<select class="wc-product-search ffla-tax-holiday-products" name="' . esc_attr($prefix . '[product_ids][]') . '" multiple="multiple" style="width:100%" data-placeholder="' . esc_attr__('Search products…', 'ffl-funnels-addons') . '" data-action="woocommerce_json_search_products_and_variations">';
-        foreach ((array) ($rule['product_ids'] ?? []) as $product_id) {
+        $this->render_holiday_products($prefix, $rule, false);
+        echo '<div class="ffla-tax-holiday-rule__taxonomy-grid">';
+        $this->render_rule_term_selector($prefix, 'category_ids', 'product_cat', __('Categories', 'ffl-funnels-addons'), (array) ($rule['category_ids'] ?? []));
+        $this->render_rule_term_selector($prefix, 'tag_ids', 'product_tag', __('Tags', 'ffl-funnels-addons'), (array) ($rule['tag_ids'] ?? []));
+        echo '</div></div>';
+        // Exclusions also apply when the inclusion scope is All products.
+        $this->render_holiday_products($prefix, $rule, true);
+        echo '</article>';
+    }
+
+    private function render_holiday_products(string $prefix, array $rule, bool $exclude): void
+    {
+        $field = $exclude ? 'excluded_product_ids' : 'product_ids';
+        $label = $exclude ? __('Excluded products', 'ffl-funnels-addons') : __('Products', 'ffl-funnels-addons');
+        $id = 'ffla-holiday-' . sanitize_html_class($prefix) . '-' . $field;
+        echo '<div class="wb-field"><label for="' . esc_attr($id) . '"><strong>' . esc_html($label) . '</strong></label>';
+        echo '<select id="' . esc_attr($id) . '" class="wc-product-search" name="' . esc_attr($prefix . '[' . $field . '][]') . '" multiple="multiple" style="width:100%" data-placeholder="' . esc_attr__('Search products…', 'ffl-funnels-addons') . '" data-action="woocommerce_json_search_products_and_variations">';
+        foreach ((array) ($rule[$field] ?? []) as $product_id) {
             $product = function_exists('wc_get_product') ? wc_get_product((int) $product_id) : null;
             if ($product) {
                 echo '<option value="' . esc_attr((string) $product->get_id()) . '" selected>' . esc_html($product->get_formatted_name()) . '</option>';
             }
         }
-        echo '</select></div>';
-        echo '<div class="ffla-tax-holiday-rule__taxonomy-grid">';
-        $this->render_rule_term_selector($prefix, 'category_ids', 'product_cat', __('Categories', 'ffl-funnels-addons'), (array) ($rule['category_ids'] ?? []));
-        $this->render_rule_term_selector($prefix, 'tag_ids', 'product_tag', __('Tags', 'ffl-funnels-addons'), (array) ($rule['tag_ids'] ?? []));
-        echo '</div></div>';
-        echo '</article>';
+        echo '</select>';
+        if ($exclude) {
+            echo '<p class="wb-field__desc">' . esc_html__('Overrides all selections in this holiday only. Excluding a parent excludes every variation. Other holidays still apply.', 'ffl-funnels-addons') . '</p>';
+        }
+        echo '</div>';
     }
 
     /**
@@ -1760,6 +1785,7 @@ class Tax_Rates_Admin
 
         $this->render_tax_holidays_card($settings);
         $this->render_role_gate_card($settings);
+        echo '<input type="hidden" name="ffla_tax_settings_complete" value="1">';
 
         echo '<div style="padding-top:var(--wb-spacing-lg);padding-bottom:var(--wb-spacing-xl)">';
         echo '<button type="submit" class="wb-btn wb-btn--primary">' . esc_html__('Save Settings', 'ffl-funnels-addons') . '</button>';
