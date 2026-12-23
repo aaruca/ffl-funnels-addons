@@ -101,6 +101,35 @@ $GLOBALS['ffla_smoke_product_terms'][102]['product_cat'] = [20];
 $GLOBALS['ffla_smoke_product_terms'][102]['product_tag'] = [];
 ffla_smoke_assert(count(Tax_Holiday_Engine::get_matching_rules_for_product($expensive, 'GA', $active_time)) === 0, 'Price ceiling should be enforced.');
 
+$last_second = strtotime('2026-12-31 23:59:59 UTC');
+ffla_smoke_assert(Tax_Holiday_Engine::get_matching_rules_for_product($shirt, 'GA', $last_second) !== [], 'Include the entire end minute for legacy rules.');
+ffla_smoke_assert(Tax_Holiday_Engine::get_matching_rules_for_product($shirt, 'GA', $last_second + 1) === [], 'Expire exactly at the next minute.');
+
+$holiday_rules = &$GLOBALS['ffla_smoke_options'][Tax_Holiday_Engine::SETTINGS_KEY]['tax_holiday_rules'];
+$holiday_rules[0]['product_ids'] = [101];
+$holiday_rules[0]['tag_ids'] = [44];
+$GLOBALS['ffla_smoke_product_terms'][101]['product_tag'] = [44];
+$holiday_rules[0]['excluded_product_ids'] = ['201', 201, 0, -1];
+$variant = new FFLA_Smoke_Product(201, 'Small', 50, 101);
+$sibling = new FFLA_Smoke_Product(202, 'Medium', 50, 101);
+Tax_Holiday_Engine::reset_runtime_cache();
+$clean = Tax_Holiday_Engine::get_rules()[0];
+ffla_smoke_assert($clean['excluded_product_ids'] === [201], 'Normalize, validate and deduplicate exclusions.');
+ffla_smoke_assert(!Tax_Holiday_Engine::is_rule_complete(array_merge($clean, ['product_ids'=>[], 'tag_ids'=>[], 'category_ids'=>[]])), 'Exclusions alone are not a selected scope.');
+ffla_smoke_assert(Tax_Holiday_Engine::get_matching_rules_for_product($variant, 'GA', $active_time) === [], 'Variation exclusion overrides category, tag, and parent inclusion.');
+ffla_smoke_assert(count(Tax_Holiday_Engine::get_matching_rules_for_product($sibling, 'GA', $active_time)) === 1, 'Sibling should still qualify.');
+$holiday_rules[0]['excluded_product_ids'] = [101];
+Tax_Holiday_Engine::reset_runtime_cache();
+ffla_smoke_assert(Tax_Holiday_Engine::get_matching_rules_for_product($shirt, 'GA', $active_time) === [], 'Exclusion wins over explicit inclusion.');
+ffla_smoke_assert(Tax_Holiday_Engine::get_matching_rules_for_product($variant, 'GA', $active_time) === [], 'Parent exclusion covers variations.');
+$holiday_rules[0]['scope'] = 'all';
+Tax_Holiday_Engine::reset_runtime_cache();
+ffla_smoke_assert(Tax_Holiday_Engine::get_matching_rules_for_product($variant, 'GA', $active_time) === [], 'All-products scope respects exclusions.');
+$holiday_rules[] = array_merge($holiday_rules[0], ['id'=>'other', 'excluded_product_ids'=>[]]);
+Tax_Holiday_Engine::reset_runtime_cache();
+ffla_smoke_assert(array_column(Tax_Holiday_Engine::get_matching_rules_for_product($variant, 'GA', $active_time), 'id') === ['other'], 'Exclusions are local to one rule.');
+unset($holiday_rules);
+
 $GLOBALS['ffla_smoke_options'][Google_Merchant_Policy_Engine::OPTION] = Google_Merchant_Policy_Engine::default_settings();
 $GLOBALS['ffla_smoke_term_meta'][10][Google_Merchant_Policy_Engine::TERM_META] = 'allow';
 Google_Merchant_Policy_Engine::reset_runtime_cache();

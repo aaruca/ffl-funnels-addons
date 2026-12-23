@@ -477,22 +477,22 @@
             var enabled = $rule.find('.ffla-tax-exemption-rule__enabled input').is(':checked');
             var startValue = $rule.find('[name$="[start_at]"]').val();
             var endValue = $rule.find('[name$="[end_at]"]').val();
-            var start = startValue ? new Date(startValue).getTime() : NaN;
-            var end = endValue ? new Date(endValue).getTime() : NaN;
+            // Compare ISO wall-clock minutes in the store's timezone, not the browser's.
+            var storeOffset = Number(FflaTaxResolver.storeOffsetSeconds) * 1000;
+            var now = new Date(Date.now() + storeOffset).toISOString().slice(0, 16);
             var scope = $rule.find('.ffla-tax-holiday-scope').val();
-            var hasProducts = $rule.find('.ffla-tax-holiday-products option:selected, .ffla-tax-term-search option:selected').length > 0;
-            var complete = Number.isFinite(start) && Number.isFinite(end) && end >= start && (scope === 'all' || hasProducts);
+            var hasProducts = $rule.find('.ffla-tax-holiday-rule__scope-fields option:selected').length > 0;
+            var complete = startValue && endValue && endValue >= startValue && (scope === 'all' || hasProducts);
             var status = 'incomplete';
             var label = t('holidayIncomplete', 'Needs dates or products');
-            var now = Date.now();
 
             if (!enabled) {
                 status = 'disabled';
                 label = t('holidayDisabled', 'Disabled');
-            } else if (complete && now < start) {
+            } else if (complete && now < startValue) {
                 status = 'scheduled';
                 label = t('holidayScheduled', 'Scheduled');
-            } else if (complete && now > end) {
+            } else if (complete && now > endValue) {
                 status = 'expired';
                 label = t('holidayExpired', 'Expired');
             } else if (complete) {
@@ -539,8 +539,17 @@
         });
 
         $(document).on('click', '.ffla-duplicate-tax-holiday', function () {
-            var $clone = $(this).closest('.ffla-tax-holiday-rule').clone(false, false);
-            prepareClonedSelects($clone);
+            var $source = $(this).closest('.ffla-tax-holiday-rule');
+            var $clone = $source.clone(false, false);
+            // clone() does not reliably retain live SelectWoo selections.
+            var $selects = $source.find('select');
+            $clone.find('select').each(function (index) {
+                $(this).val($selects.eq(index).val());
+            });
+            $clone.find('select[id], label[for]').each(function () {
+                var attr = this.tagName === 'LABEL' ? 'for' : 'id';
+                $(this).attr(attr, $(this).attr(attr).replace(/tax_holiday_rules\d+/, 'tax_holiday_rules' + holidayRuleIndex));
+            });
             $clone.find('[name]').each(function () {
                 var $field = $(this);
                 $field.attr('name', ($field.attr('name') || '').replace(/tax_holiday_rules\[\d+\]/, 'tax_holiday_rules[' + holidayRuleIndex + ']'));

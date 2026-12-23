@@ -44,6 +44,36 @@ function expect_source(string $relative, string $pattern, string $label): ?array
     return $matches;
 }
 
+// Check ordered statements within one upstream method without loading its code.
+// Ignore comments and formatting, but don't let matches spill into another method.
+function expect_method_flow(string $relative, string $method, array $steps): void
+{
+    global $checks, $failures;
+    $checks++;
+    $pattern = '/^([ \t]*)(?:public|protected|private) function ' . preg_quote($method, '/') . '\s*\(.*?^\1\}/ms';
+    if (!preg_match($pattern, gla_source($relative), $match)) {
+        $failures[] = "Missing method $method ($relative)";
+        return;
+    }
+    $body = '';
+    foreach (token_get_all('<?php ' . $match[0]) as $token) {
+        if (is_array($token) && in_array($token[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+            continue;
+        }
+        $body .= is_array($token) ? $token[1] : $token;
+    }
+    $offset = 0;
+    foreach ($steps as $step) {
+        $needle = preg_replace('/\s+/', '', $step);
+        $pos = strpos($body, $needle, $offset);
+        if ($pos === false) {
+            $failures[] = "$method: expected $step in sequence ($relative)";
+            return;
+        }
+        $offset = $pos + strlen($needle);
+    }
+}
+
 $version = expect_source('google-listings-and-ads.php', "/define\(\s*'WC_GLA_VERSION'\s*,\s*'([^']+)'/", 'WC_GLA_VERSION is defined (dependency detection)');
 
 // Enforce filters every sync-ready product list through this pre-filter.
@@ -87,7 +117,49 @@ if ($metabox !== null && (int) $metabox[1] >= 80) {
 
 // Two-way sync: an allowed product is uploaded through SyncerHooks' own update flow.
 expect_source('src/Product/SyncerHooks.php', "/public function update_by_object\(\s*int \\\$product_id\s*,\s*WC_Product \\\$product\s*\)/", 'SyncerHooks::update_by_object(int, WC_Product)');
-expect_source('src/Product/SyncerHooks.php', "/if \(\s*\\\$this->product_helper->is_sync_ready\(\s*\\\$product\s*\)\s*\)\s*\{.*?elseif \(\s*\\\$this->product_helper->is_product_synced\(\s*\\\$product\s*\)\s*\).*?get\(\s*UpdateProducts::class\s*\)->schedule\(.*?get\(\s*DeleteProducts::class\s*\)->schedule\(/s", 'update_by_object uploads sync-ready products and removes synced ones');
+
+// Match the two known upload paths by structure, not by version. Keep the
+// removal check inside handle_update_products: handle_delete_product also
+// schedules DeleteProducts, but cannot remove a newly excluded product on save.
+$syncer = 'src/Product/SyncerHooks.php';
+expect_method_flow($syncer, 'update_by_object', ['$this->handle_update_products([$product])']);
+$queued = preg_match('/\bfunction\s+queue_product_update\s*\(/', gla_source($syncer)) === 1;
+$steps = [
+    'if ($this->product_helper->is_sync_ready($product)) {',
+    $queued ? '$this->queue_product_update($product_id)' : '$products_to_update[] = $product->get_id()',
+    '} elseif ($this->product_helper->is_product_synced($product)) {',
+    '$products_to_delete[] = $product;',
+];
+if (!$queued) {
+    $steps[] = 'get(UpdateProducts::class)->schedule([$products_to_update])';
+}
+$steps[] = '$request_entries = $this->batch_helper->generate_delete_request_entries($products_to_delete)';
+$steps[] = 'get(DeleteProducts::class)->schedule([BatchProductIDRequestEntry::convert_to_id_map($request_entries)->get()])';
+expect_method_flow($syncer, 'handle_update_products', $steps);
+
+if ($queued) {
+    // Newer versions flush at shutdown, either directly or via a batch window.
+    expect_method_flow($syncer, 'register', ["add_action('shutdown',[\$this,'schedule_queued_updates']"]);
+    expect_method_flow($syncer, 'queue_product_update', ['$this->queued_update_ids[$product_id] = $product_id']);
+    expect_method_flow($syncer, 'schedule_queued_updates', ['$this->handle_schedule_queued_updates()']);
+    expect_method_flow($syncer, 'handle_schedule_queued_updates', [
+        'foreach ($this->queued_update_ids as $product_id)',
+        '$this->product_helper->is_sync_ready($product)',
+        '$product_ids[] = $product_id',
+        '$update_products_job = $this->job_repository->get(UpdateProducts::class)',
+        '$queued_updates_job = $this->job_repository->get(ProcessQueuedProductUpdates::class)',
+        'array_chunk($product_ids,',
+        '$queued_updates_job->queue($batch_ids)',
+        '$update_products_job->schedule([$batch_ids])',
+    ]);
+    $batchJob = 'src/Jobs/ProcessQueuedProductUpdates.php';
+    expect_method_flow($batchJob, 'queue', ['update_sync_queued_at($product, time())', '$this->schedule_delayed(']);
+    expect_method_flow($batchJob, 'process_items', [
+        '$ready_ids = $this->product_filter->filter_sync_ready_products($products)->get_product_ids()',
+        '$this->update_products_job->schedule([$ready_ids])',
+    ]);
+}
+
 expect_source('src/Product/ProductHelper.php', "/function get_channel_visibility\(.*?get_visibility\(\s*\\\$this->maybe_swap_for_parent\(\s*\\\$wc_product\s*\)\s*\)/s", 'Variation visibility is read from the parent');
 
 // Every product upload job is wrapped by class and hook name.
