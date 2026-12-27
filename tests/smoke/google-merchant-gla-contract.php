@@ -87,7 +87,22 @@ if ($metabox !== null && (int) $metabox[1] >= 80) {
 
 // Two-way sync: an allowed product is uploaded through SyncerHooks' own update flow.
 expect_source('src/Product/SyncerHooks.php', "/public function update_by_object\(\s*int \\\$product_id\s*,\s*WC_Product \\\$product\s*\)/", 'SyncerHooks::update_by_object(int, WC_Product)');
-expect_source('src/Product/SyncerHooks.php', "/if \(\s*\\\$this->product_helper->is_sync_ready\(\s*\\\$product\s*\)\s*\)\s*\{.*?elseif \(\s*\\\$this->product_helper->is_product_synced\(\s*\\\$product\s*\)\s*\).*?get\(\s*UpdateProducts::class\s*\)->schedule\(.*?get\(\s*DeleteProducts::class\s*\)->schedule\(/s", 'update_by_object uploads sync-ready products and removes synced ones');
+// Up to 3.13 the upload job was scheduled inline. From 3.14 sync-ready products are
+// queued and scheduled at the end of the request (or after a batch window), still
+// as UpdateProducts jobs, whose process hook this module guards.
+$syncer = gla_source('src/Product/SyncerHooks.php');
+$checks++;
+$inline_upload = preg_match("/if \(\s*\\\$this->product_helper->is_sync_ready\(\s*\\\$product\s*\)\s*\)\s*\{.*?elseif \(\s*\\\$this->product_helper->is_product_synced\(\s*\\\$product\s*\)\s*\).*?get\(\s*UpdateProducts::class\s*\)->schedule\(.*?get\(\s*DeleteProducts::class\s*\)->schedule\(/s", $syncer) === 1;
+$queued_upload = preg_match("/if \(\s*\\\$this->product_helper->is_sync_ready\(\s*\\\$product\s*\)\s*\)\s*\{[^}]*->queue_product_update\(.*?elseif \(\s*\\\$this->product_helper->is_product_synced\(\s*\\\$product\s*\)\s*\).*?get\(\s*DeleteProducts::class\s*\)->schedule\(/s", $syncer) === 1
+    && preg_match("/add_action\(\s*'shutdown'\s*,\s*\[\s*\\\$this\s*,\s*'schedule_queued_updates'\s*\]/", $syncer) === 1
+    && preg_match("/function handle_schedule_queued_updates\(\).*?is_sync_ready\(.*?get\(\s*UpdateProducts::class\s*\).*?->schedule\(\s*\[\s*\\\$batch_ids\s*\]\s*\)/s", $syncer) === 1;
+if (!$inline_upload && !$queued_upload) {
+    $failures[] = 'update_by_object uploads sync-ready products and removes synced ones (src/Product/SyncerHooks.php)';
+}
+if ($queued_upload) {
+    // With a batch window the queue job must still hand off to UpdateProducts.
+    expect_source('src/Jobs/ProcessQueuedProductUpdates.php', "/function process_items\(.*?(?:is_sync_ready|filter_sync_ready_products)\(.*?update_products_job->schedule\(/s", 'Queued product updates are uploaded through UpdateProducts');
+}
 expect_source('src/Product/ProductHelper.php', "/function get_channel_visibility\(.*?get_visibility\(\s*\\\$this->maybe_swap_for_parent\(\s*\\\$wc_product\s*\)\s*\)/s", 'Variation visibility is read from the parent');
 
 // Every product upload job is wrapped by class and hook name.
